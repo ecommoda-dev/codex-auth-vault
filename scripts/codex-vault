@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# codex-vault — get Codex's login from the vault instead of a device-code login.
+#   codex-vault pull          install the session copy (no refresh token) as ~/.codex/auth.json
+#   codex-vault push [label]  upload ~/.codex/auth.json after a fresh `codex login --device-auth`,
+#                             then swap the local file for the session copy
+#   codex-vault status        show what the vault holds (no secrets)
+# In a cloud session the network proxy adds the real bearer token for the vault host;
+# elsewhere set CODEX_VAULT_TOKEN.
+set -euo pipefail
+URL="${CODEX_VAULT_URL:-https://codex-auth-vault.ecommoda-dev.workers.dev}"
+TOKEN="${CODEX_VAULT_TOKEN:-injected-by-proxy}"
+AUTH="${CODEX_HOME:-$HOME/.codex}/auth.json"
+req() { curl -sS --max-time 30 -H "Authorization: Bearer $TOKEN" "$@"; }
+
+pull() {
+  local q="${1:-}" tmp code
+  tmp="$(mktemp)"
+  code="$(req -o "$tmp" -w '%{http_code}' "$URL/auth$q")"
+  if [ "$code" != 200 ]; then echo "codex-vault: pull failed (HTTP $code): $(cat "$tmp")" >&2; rm -f "$tmp"; return 1; fi
+  mkdir -p "$(dirname "$AUTH")"
+  install -m 600 "$tmp" "$AUTH"; rm -f "$tmp"
+  echo "codex-vault: pulled${q:+ (full)} -> $AUTH"
+}
+
+case "${1:-}" in
+  pull) pull ;;
+  pull-full) pull "?full=1" ;;
+  status) req "$URL/status"; echo ;;
+  push)
+    [ -f "$AUTH" ] || { echo "codex-vault: $AUTH not found" >&2; exit 1; }
+    out="$(req -X PUT -H 'content-type: application/json' --data-binary @"$AUTH" "$URL/auth?by=${2:-session}${FORCE:+&force=1}")"
+    echo "codex-vault: $out"
+    case "$out" in *'"ok":true'*) [ "${KEEP_FULL:-}" = 1 ] || pull ;; *) exit 1 ;; esac ;;
+  *) echo "usage: codex-vault pull|push [label]|status" >&2; exit 2 ;;
+esac

@@ -1,0 +1,57 @@
+name: refresh-codex-auth
+# Keeps the vault's master copy alive. Sessions never hold the refresh token,
+# so this workflow is the only place that can rotate it.
+on:
+  schedule:
+    - cron: "23 4 * * *"   # daily; does nothing unless the access token expires within REFRESH_WINDOW_HOURS
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run Codex even if the token is not close to expiry"
+        type: boolean
+        default: false
+concurrency:
+  group: codex-auth-refresh
+  cancel-in-progress: false
+env:
+  REFRESH_WINDOW_HOURS: "48"
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Pull the master copy
+        env: { CODEX_VAULT_TOKEN: "${{ secrets.CODEX_VAULT_ADMIN_TOKEN }}" }
+        run: |
+          set -euo pipefail
+          bash scripts/codex-vault status
+          bash scripts/codex-vault pull-full
+          cp ~/.codex/auth.json /tmp/before.json
+      - name: Decide
+        id: decide
+        run: |
+          set -euo pipefail
+          exp=$(jq -r '.tokens.access_token|split(".")[1]|gsub("-";"+")|gsub("_";"/")|. + ("=" * ((4 - (length % 4)) % 4))|@base64d|fromjson|.exp' ~/.codex/auth.json)
+          left=$(( (exp - $(date +%s)) / 3600 ))
+          echo "access token expires in ${left}h"
+          if [ "$left" -lt "$REFRESH_WINDOW_HOURS" ] || [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Let Codex refresh the token
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          npm i -g @openai/codex@0.177.4
+          mkdir -p /tmp/ping && cd /tmp/ping
+          codex exec --skip-git-repo-check --sandbox read-only "Reply with the single word: ok" </dev/null
+      - name: Push if Codex rotated the token
+        if: steps.decide.outputs.run == 'true'
+        env: { CODEX_VAULT_TOKEN: "${{ secrets.CODEX_VAULT_ADMIN_TOKEN }}" }
+        run: |
+          set -euo pipefail
+          if [ "$(jq -r .tokens.refresh_token ~/.codex/auth.json)" = "$(jq -r .tokens.refresh_token /tmp/before.json)" ]; then
+            echo "::warning::Codex did not refresh the token. If it expires soon, log in once: codex login --device-auth, then codex-vault push."
+            exit 0
+          fi
+          KEEP_FULL=1 bash scripts/codex-vault push github-actions

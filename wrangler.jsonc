@@ -1,0 +1,14 @@
+{
+  "name": "codex-auth-vault",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "Vault" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vault"] }],
+  "vars": {
+    // SHA-256 of the two bearer tokens. The tokens themselves live only in
+    // the cloud environment's Network secrets (session) and GitHub Actions secrets (admin).
+    "SESSION_TOKEN_HASH": "bc4f966481b9ae8d31504d8715bb261d379d5a479fe400409fd0e4d771310e0c",
+    "ADMIN_TOKEN_HASH": "f15d1f7e118487bae632bb4abd4648fb136ee8080c8390b402fd0f45ad86b24b"
+  }
+}
